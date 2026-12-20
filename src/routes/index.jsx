@@ -32,6 +32,8 @@ import OrderDetails from "../admin/OrderDetails";
 import Reviews from "../admin/Reviews";
 import CustomerTestimonials from "../admin/CustomerTestimonials";
 import CreateOrder from "../admin/CreateOrder";
+import Customers from "../admin/Customers";
+import CustomerDetails from "../admin/CustomerDetails";
 
 import ProtectedRoute from "./ProtectedRoute";
 
@@ -171,6 +173,16 @@ const router = createBrowserRouter([
           {
             path: "orders/:id",
             element: <OrderDetails />,
+          },
+
+          {
+            path: "customers",
+            element: <Customers />,
+          },
+
+          {
+            path: "customers/:id",
+            element: <CustomerDetails />,
           },
 
           {

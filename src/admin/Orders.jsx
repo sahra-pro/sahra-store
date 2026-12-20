@@ -13,6 +13,8 @@ import {
   FaCheckSquare,
   FaSquare,
   FaTimes,
+  FaCalendarAlt,
+  FaFilter,
 } from "react-icons/fa";
 import { useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
@@ -29,6 +31,54 @@ const STATUS_COLORS = {
   cancelled: "bg-red-50 text-red-700 border-red-200",
 };
 
+// تحويل تاريخ Firestore أو JavaScript إلى timestamp
+function getDateValue(value) {
+  if (!value) return 0;
+
+  try {
+    if (typeof value.toDate === "function") {
+      return value.toDate().getTime();
+    }
+
+    if (typeof value.seconds === "number") {
+      return value.seconds * 1000;
+    }
+
+    const timestamp = new Date(value).getTime();
+
+    return Number.isNaN(timestamp) ? 0 : timestamp;
+  } catch {
+    return 0;
+  }
+}
+
+// تحويل التاريخ إلى صيغة مناسبة لحقل date
+function toDateInputValue(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
+// الحصول على بداية اليوم
+function getStartOfDay(dateString) {
+  if (!dateString) return null;
+
+  const date = new Date(`${dateString}T00:00:00`);
+
+  return Number.isNaN(date.getTime()) ? null : date.getTime();
+}
+
+// الحصول على نهاية اليوم
+function getEndOfDay(dateString) {
+  if (!dateString) return null;
+
+  const date = new Date(`${dateString}T23:59:59.999`);
+
+  return Number.isNaN(date.getTime()) ? null : date.getTime();
+}
+
 const STATUS_ICONS = {
   pending: FaClock,
   processing: FaCog,
@@ -37,11 +87,132 @@ const STATUS_ICONS = {
   cancelled: FaTimesCircle,
 };
 
+function DatePartsInput({ label, value, onChange }) {
+  const getParts = (dateValue) => {
+    if (!dateValue) {
+      return { day: "", month: "", year: "" };
+    }
+
+    const [year, month, day] = dateValue.split("-");
+
+    return { day, month, year };
+  };
+
+  const [parts, setParts] = useState(() => getParts(value));
+
+  const handleChange = (field, inputValue) => {
+    const cleanValue = inputValue.replace(/\D/g, "");
+
+    const limits = {
+      day: 2,
+      month: 2,
+      year: 4,
+    };
+
+    const nextParts = {
+      ...parts,
+      [field]: cleanValue.slice(0, limits[field]),
+    };
+
+    setParts(nextParts);
+
+    if (!nextParts.day && !nextParts.month && !nextParts.year) {
+      onChange("");
+      return;
+    }
+
+    if (
+      nextParts.day.length !== 2 ||
+      nextParts.month.length !== 2 ||
+      nextParts.year.length !== 4
+    ) {
+      return;
+    }
+
+    const day = Number(nextParts.day);
+    const month = Number(nextParts.month);
+    const year = Number(nextParts.year);
+
+    const date = new Date(year, month - 1, day);
+
+    const isValid =
+      year >= 1900 &&
+      year <= 9999 &&
+      date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day;
+
+    if (!isValid) return;
+
+    const formattedDate = [
+      String(year).padStart(4, "0"),
+      String(month).padStart(2, "0"),
+      String(day).padStart(2, "0"),
+    ].join("-");
+
+    onChange(formattedDate);
+  };
+
+  const inputClass =
+    "w-full min-w-0 rounded-xl border border-[#E8D9D6] bg-white px-2 py-3 text-center text-sm font-bold text-[#4A1821] outline-none transition placeholder:font-normal placeholder:text-[#A99A9C] focus:border-[#A83F55] focus:ring-4 focus:ring-[#F2E4E1]";
+
+  return (
+    <div>
+      <span className="mb-2 block text-xs font-bold text-[#806D70]">
+        {label}
+      </span>
+
+      <div
+        dir="ltr"
+        className="grid grid-cols-3 gap-2 rounded-xl border border-[#E8D9D6] bg-[#FBF6F1] p-2"
+      >
+        <input
+          type="text"
+          inputMode="numeric"
+          placeholder="يوم"
+          aria-label={`${label} - اليوم`}
+          maxLength={2}
+          value={parts.day}
+          onChange={(e) => handleChange("day", e.target.value)}
+          className={inputClass}
+        />
+
+        <input
+          type="text"
+          inputMode="numeric"
+          placeholder="شهر"
+          aria-label={`${label} - الشهر`}
+          maxLength={2}
+          value={parts.month}
+          onChange={(e) => handleChange("month", e.target.value)}
+          className={inputClass}
+        />
+
+        <input
+          type="text"
+          inputMode="numeric"
+          placeholder="سنة"
+          aria-label={`${label} - السنة`}
+          maxLength={4}
+          value={parts.year}
+          onChange={(e) => handleChange("year", e.target.value)}
+          className={inputClass}
+        />
+      </div>
+    </div>
+  );
+}
+
 function Orders() {
   const { orders, updateOrderStatus, deleteOrder } = useOrders();
 
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
+
+  // فلاتر التاريخ
+  const [datePreset, setDatePreset] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
 
   const [selectedOrders, setSelectedOrders] = useState([]);
 
@@ -50,7 +221,81 @@ function Orders() {
 
   const navigate = useNavigate();
 
+  // تطبيق فترة تاريخ جاهزة
+  const applyDatePreset = (preset) => {
+    const today = new Date();
+    const todayValue = toDateInputValue(today);
+
+    let start = "";
+    let end = todayValue;
+
+    if (preset === "today") {
+      start = todayValue;
+    } else if (preset === "yesterday") {
+      const yesterday = new Date(today);
+      yesterday.setDate(yesterday.getDate() - 1);
+
+      start = toDateInputValue(yesterday);
+      end = start;
+    } else if (preset === "last7") {
+      const date = new Date(today);
+      date.setDate(date.getDate() - 6);
+
+      start = toDateInputValue(date);
+    } else if (preset === "last30") {
+      const date = new Date(today);
+      date.setDate(date.getDate() - 29);
+
+      start = toDateInputValue(date);
+    } else if (preset === "thisMonth") {
+      start = toDateInputValue(
+        new Date(today.getFullYear(), today.getMonth(), 1),
+      );
+    } else if (preset === "lastMonth") {
+      start = toDateInputValue(
+        new Date(today.getFullYear(), today.getMonth() - 1, 1),
+      );
+
+      end = toDateInputValue(
+        new Date(today.getFullYear(), today.getMonth(), 0),
+      );
+    }
+
+    setDatePreset(preset);
+    setStartDate(start);
+    setEndDate(end);
+  };
+
+  // تغيير التاريخ يدوياً
+  const handleStartDateChange = (value) => {
+    setStartDate(value);
+    setDatePreset("custom");
+  };
+
+  const handleEndDateChange = (value) => {
+    setEndDate(value);
+    setDatePreset("custom");
+  };
+
+  // مسح جميع الفلاتر
+  const clearAllFilters = () => {
+    setSearch("");
+    setStatusFilter("");
+    setDatePreset("");
+    setStartDate("");
+    setEndDate("");
+  };
+
+  const hasActiveFilters =
+    Boolean(search) ||
+    Boolean(statusFilter) ||
+    Boolean(startDate) ||
+    Boolean(endDate);
+
   const filteredOrders = useMemo(() => {
+    const startTimestamp = getStartOfDay(startDate);
+    const endTimestamp = getEndOfDay(endDate);
+
     return orders.filter((order) => {
       const matchStatus = !statusFilter || order.status === statusFilter;
 
@@ -62,11 +307,25 @@ function Orders() {
         ${order.customer?.neighborhood || ""}
       `.toLowerCase();
 
-      const matchSearch = text.includes(search.toLowerCase());
+      const matchSearch = text.includes(search.trim().toLowerCase());
 
-      return matchStatus && matchSearch;
+      const orderTimestamp = getDateValue(
+        order.createdAt || order.date || order.updatedAt,
+      );
+
+      const matchStartDate =
+        startTimestamp === null ||
+        !startDate ||
+        (orderTimestamp > 0 && orderTimestamp >= startTimestamp);
+
+      const matchEndDate =
+        endTimestamp === null ||
+        !endDate ||
+        (orderTimestamp > 0 && orderTimestamp <= endTimestamp);
+
+      return matchStatus && matchSearch && matchStartDate && matchEndDate;
     });
-  }, [orders, statusFilter, search]);
+  }, [orders, statusFilter, search, startDate, endDate]);
 
   const totalSales = orders
     .filter((order) => order.status !== "cancelled")
@@ -136,16 +395,12 @@ function Orders() {
   };
 
   const formatDate = (value, withTime = false) => {
-    if (!value) return "-";
+    const timestamp = getDateValue(value);
+
+    if (!timestamp) return "-";
 
     try {
-      const date = value?.toDate ? value.toDate() : new Date(value);
-
-      if (Number.isNaN(date.getTime())) {
-        return "-";
-      }
-
-      return date.toLocaleString("ar-SA", {
+      return new Date(timestamp).toLocaleString("ar-SA", {
         dateStyle: "short",
         ...(withTime ? { timeStyle: "short" } : {}),
       });
@@ -266,7 +521,7 @@ function Orders() {
         ),
         "رسوم الشحن": shippingAmount.toFixed(2),
         "الإجمالي النهائي": Number(order.total || 0).toFixed(2),
-        "تاريخ الطلب": formatDate(order.createdAt, true),
+        "تاريخ الطلب": formatDate(order.createdAt || order.date, true),
         "معرف الطلب": order.id || "",
       };
     });
@@ -390,6 +645,7 @@ function Orders() {
                 واحد.
               </p>
             </div>
+
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <button
                 type="button"
@@ -419,7 +675,6 @@ function Orders() {
 
         {/* Statistics */}
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {/* Pending */}
           <div className="group rounded-[24px] border border-amber-100 bg-white p-5 shadow-[0_10px_30px_rgba(100,31,43,0.05)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(100,31,43,0.09)]">
             <div className="flex items-start justify-between">
               <div>
@@ -440,7 +695,6 @@ function Orders() {
             </div>
           </div>
 
-          {/* Processing */}
           <div className="group rounded-[24px] border border-blue-100 bg-white p-5 shadow-[0_10px_30px_rgba(100,31,43,0.05)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(100,31,43,0.09)]">
             <div className="flex items-start justify-between">
               <div>
@@ -459,7 +713,6 @@ function Orders() {
             </div>
           </div>
 
-          {/* Sales */}
           <div className="group rounded-[24px] border border-[#E8D9D6] bg-white p-5 shadow-[0_10px_30px_rgba(100,31,43,0.05)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(100,31,43,0.09)]">
             <div className="flex items-start justify-between">
               <div>
@@ -483,7 +736,6 @@ function Orders() {
             </div>
           </div>
 
-          {/* All Orders */}
           <div className="group rounded-[24px] border border-[#E8D9D6] bg-white p-5 shadow-[0_10px_30px_rgba(100,31,43,0.05)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(100,31,43,0.09)]">
             <div className="flex items-start justify-between">
               <div>
@@ -528,7 +780,6 @@ function Orders() {
                 </div>
               </div>
 
-              {/* Search */}
               <div className="relative w-full xl:max-w-md">
                 <FaSearch className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[#A83F55]" />
 
@@ -602,6 +853,79 @@ function Orders() {
                 );
               })}
             </div>
+          </div>
+
+          {/* Date filters */}
+          <div className="border-b border-[#E8D9D6] bg-white px-5 py-5 md:px-7">
+            <div className="mb-4 flex items-center gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F2E4E1] text-[#641F2B]">
+                <FaCalendarAlt />
+              </div>
+
+              <div>
+                <h3 className="text-sm font-black text-[#4A1821]">
+                  فلترة حسب التاريخ
+                </h3>
+                <p className="mt-1 text-xs text-[#806D70]">
+                  اختر فترة زمنية لعرض الطلبات التي أُنشئت خلالها
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                { value: "today", label: "اليوم" },
+                { value: "yesterday", label: "أمس" },
+                { value: "last7", label: "آخر 7 أيام" },
+                { value: "last30", label: "آخر 30 يوماً" },
+                { value: "thisMonth", label: "هذا الشهر" },
+                { value: "lastMonth", label: "الشهر الماضي" },
+              ].map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => applyDatePreset(preset.value)}
+                  className={`rounded-xl border px-4 py-2 text-xs font-bold transition ${
+                    datePreset === preset.value
+                      ? "border-[#641F2B] bg-[#641F2B] text-white shadow-sm"
+                      : "border-[#E8D9D6] bg-[#FBF6F1] text-[#806D70] hover:border-[#A83F55] hover:text-[#641F2B]"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-2xl">
+              <DatePartsInput
+                key={`start-${startDate}`}
+                label="من تاريخ"
+                value={startDate}
+                onChange={handleStartDateChange}
+              />
+
+              <DatePartsInput
+                key={`end-${endDate}`}
+                label="إلى تاريخ"
+                value={endDate}
+                onChange={handleEndDateChange}
+              />
+            </div>
+
+            {startDate && endDate && startDate > endDate && (
+              <p className="mt-3 text-xs font-bold text-red-600">
+                تاريخ البداية يجب أن يكون قبل تاريخ النهاية.
+              </p>
+            )}
+
+            {(startDate || endDate) && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#806D70]">
+                <FaFilter className="text-[#A83F55]" />
+                <span>
+                  {startDate || "بداية غير محددة"} — {endDate || "حتى الآن"}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Bulk Actions */}
@@ -715,15 +1039,13 @@ function Orders() {
               طلب
             </p>
 
-            {(search || statusFilter) && (
+            {hasActiveFilters && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearch("");
-                  setStatusFilter("");
-                }}
-                className="text-xs font-bold text-[#A83F55] transition hover:text-[#641F2B]"
+                onClick={clearAllFilters}
+                className="inline-flex items-center gap-2 text-xs font-bold text-[#A83F55] transition hover:text-[#641F2B]"
               >
+                <FaTimes />
                 مسح الفلاتر
               </button>
             )}
@@ -809,11 +1131,7 @@ function Orders() {
                           </p>
 
                           <p className="text-sm font-semibold text-[#4A1821]">
-                            {order.createdAt?.toDate
-                              ? order.createdAt
-                                  .toDate()
-                                  .toLocaleDateString("ar-SA")
-                              : "-"}
+                            {formatDate(order.createdAt || order.date)}
                           </p>
                         </div>
 
@@ -862,7 +1180,7 @@ function Orders() {
                 <p className="mt-4 font-bold text-[#4A1821]">لا توجد طلبات</p>
 
                 <p className="mt-1 text-sm text-[#806D70]">
-                  لم يتم العثور على طلبات مطابقة للبحث أو الفلتر.
+                  لم يتم العثور على طلبات مطابقة للفلاتر المحددة.
                 </p>
               </div>
             )}
@@ -970,11 +1288,7 @@ function Orders() {
                         </td>
 
                         <td className="px-6 py-5 text-sm text-[#806D70]">
-                          {order.createdAt?.toDate
-                            ? order.createdAt
-                                .toDate()
-                                .toLocaleDateString("ar-SA")
-                            : "-"}
+                          {formatDate(order.createdAt || order.date)}
                         </td>
 
                         <td className="px-6 py-5 text-center">
@@ -1034,7 +1348,7 @@ function Orders() {
                       </p>
 
                       <p className="mt-1 text-sm text-[#806D70]">
-                        لم يتم العثور على طلبات مطابقة للبحث أو الفلتر.
+                        لم يتم العثور على طلبات مطابقة للفلاتر المحددة.
                       </p>
                     </td>
                   </tr>

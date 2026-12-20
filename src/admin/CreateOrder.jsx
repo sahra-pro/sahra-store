@@ -13,6 +13,8 @@ import {
   FaUser,
   FaMoneyBillWave,
   FaStickyNote,
+  FaSave,
+  FaGlobe,
 } from "react-icons/fa";
 
 import AdminLayout from "../components/layout/AdminLayout";
@@ -22,7 +24,10 @@ import { useOrders } from "../hooks/useOrders";
 
 const EMPTY_CUSTOMER = {
   name: "",
+  phoneCountryCode: "+966",
   phone: "",
+  country: "المملكة العربية السعودية",
+  countryCode: "SA",
   city: "",
   neighborhood: "",
   shortAddress: "",
@@ -30,6 +35,44 @@ const EMPTY_CUSTOMER = {
   latitude: "",
   longitude: "",
 };
+
+const PHONE_CODES = [
+  { code: "+966", country: "السعودية" },
+  { code: "+967", country: "اليمن" },
+  { code: "+971", country: "الإمارات" },
+  { code: "+965", country: "الكويت" },
+  { code: "+974", country: "قطر" },
+  { code: "+973", country: "البحرين" },
+  { code: "+968", country: "عُمان" },
+  { code: "+20", country: "مصر" },
+  { code: "+962", country: "الأردن" },
+  { code: "+964", country: "العراق" },
+  { code: "+961", country: "لبنان" },
+  { code: "+963", country: "سوريا" },
+  { code: "+90", country: "تركيا" },
+  { code: "+1", country: "أمريكا" },
+  { code: "+44", country: "بريطانيا" },
+];
+
+const DELIVERY_COUNTRIES = [
+  { code: "SA", name: "المملكة العربية السعودية" },
+  { code: "YE", name: "اليمن" },
+  { code: "AE", name: "الإمارات العربية المتحدة" },
+  { code: "KW", name: "الكويت" },
+  { code: "QA", name: "قطر" },
+  { code: "BH", name: "البحرين" },
+  { code: "OM", name: "سلطنة عُمان" },
+  { code: "EG", name: "مصر" },
+  { code: "JO", name: "الأردن" },
+  { code: "IQ", name: "العراق" },
+  { code: "LB", name: "لبنان" },
+  { code: "SY", name: "سوريا" },
+  { code: "TR", name: "تركيا" },
+  { code: "US", name: "الولايات المتحدة" },
+  { code: "GB", name: "المملكة المتحدة" },
+];
+
+const INTERNATIONAL_SHIPPING_FEE = 30;
 
 function formatPrice(value) {
   return `${Number(value || 0).toLocaleString("ar-SA")} ر.س`;
@@ -44,12 +87,22 @@ export default function CreateOrder() {
 
   const { products, loading: productsLoading } = useStore();
   const { settings } = useSettings();
-  const { createAdminOrder } = useOrders();
+
+  const { createAdminOrder, searchCustomers, saveCustomer, customersLoading } =
+    useOrders();
 
   const [search, setSearch] = useState("");
   const [cartItems, setCartItems] = useState([]);
   const [customer, setCustomer] = useState(EMPTY_CUSTOMER);
+
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
+  const [customerSaved, setCustomerSaved] = useState(false);
+  const [customerSaveLoading, setCustomerSaveLoading] = useState(false);
+
   const [selectedShippingId, setSelectedShippingId] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("cod");
   const [notes, setNotes] = useState("");
 
   const [saving, setSaving] = useState(false);
@@ -80,6 +133,14 @@ export default function CreateOrder() {
       })
       .slice(0, 12);
   }, [products, search]);
+
+  const customerSuggestions = useMemo(() => {
+    if (!customerSearch.trim()) return [];
+
+    return searchCustomers(customerSearch).slice(0, 8);
+  }, [customerSearch, searchCustomers]);
+
+  const isInternational = customer.countryCode !== "SA";
 
   const subtotal = useMemo(() => {
     return cartItems.reduce(
@@ -112,10 +173,13 @@ export default function CreateOrder() {
     );
   }, [selectedShippingId, shippingMethods]);
 
-  const shippingExtraFee = getShippingMethodFee(selectedShippingMethod);
+  const shippingExtraFee = isInternational
+    ? 0
+    : getShippingMethodFee(selectedShippingMethod);
 
-  const shippingCost =
-    (qualifiesForFreeShipping ? 0 : baseShippingFee) + shippingExtraFee;
+  const shippingCost = isInternational
+    ? INTERNATIONAL_SHIPPING_FEE
+    : (qualifiesForFreeShipping ? 0 : baseShippingFee) + shippingExtraFee;
 
   const total = subtotal + shippingCost;
 
@@ -124,6 +188,70 @@ export default function CreateOrder() {
       ...prev,
       [field]: value,
     }));
+
+    setCustomerSaved(false);
+  };
+
+  // البحث عن العميل أثناء كتابة الاسم أو رقم الجوال
+
+  // اختيار عميل موجود وتعبئة بياناته
+  const selectCustomer = (selected) => {
+    setCustomer({
+      ...EMPTY_CUSTOMER,
+      ...selected,
+      name: selected.name || "",
+      phoneCountryCode: selected.phoneCountryCode || "+966",
+      phone: selected.phone || "",
+      country: selected.country || "المملكة العربية السعودية",
+      countryCode: selected.countryCode || "SA",
+      city: selected.city || "",
+      neighborhood: selected.neighborhood || "",
+      shortAddress: selected.shortAddress || "",
+      deliveryNotes: selected.deliveryNotes || "",
+      latitude: selected.latitude ?? "",
+      longitude: selected.longitude ?? "",
+    });
+
+    setSelectedCustomerId(selected.id || "");
+    setCustomerSearch(selected.name || selected.phone || "");
+    setShowCustomerSuggestions(false);
+    setCustomerSaved(true);
+    setError("");
+  };
+
+  // حفظ عميل جديد في قاعدة البيانات
+  const handleSaveCustomer = async () => {
+    setError("");
+
+    if (!customer.name.trim()) {
+      setError("يرجى إدخال اسم العميل قبل حفظه.");
+      return;
+    }
+
+    if (!customer.phone.trim()) {
+      setError("يرجى إدخال رقم جوال العميل قبل حفظه.");
+      return;
+    }
+
+    try {
+      setCustomerSaveLoading(true);
+
+      const savedCustomer = await saveCustomer({
+        ...customer,
+        name: customer.name.trim(),
+        phone: customer.phone.trim(),
+      });
+
+      setSelectedCustomerId(savedCustomer.id);
+      setCustomerSearch(savedCustomer.name);
+      setCustomerSaved(true);
+      setShowCustomerSuggestions(false);
+    } catch (saveError) {
+      console.error("Save customer error:", saveError);
+      setError(saveError?.message || "تعذر حفظ بيانات العميل.");
+    } finally {
+      setCustomerSaveLoading(false);
+    }
   };
 
   const addProduct = (product) => {
@@ -185,6 +313,7 @@ export default function CreateOrder() {
       ),
     );
   };
+
   const updatePrice = (id, price) => {
     const nextPrice = Math.max(0, Number(price) || 0);
 
@@ -199,6 +328,7 @@ export default function CreateOrder() {
       ),
     );
   };
+
   const increaseQuantity = (id) => {
     const item = cartItems.find((cartItem) => cartItem.id === id);
 
@@ -273,7 +403,10 @@ export default function CreateOrder() {
       const order = await createAdminOrder({
         customer: {
           name: customer.name.trim(),
+          phoneCountryCode: customer.phoneCountryCode || "+966",
           phone: customer.phone.trim(),
+          country: customer.country || "المملكة العربية السعودية",
+          countryCode: customer.countryCode || "SA",
           city: customer.city.trim(),
           neighborhood: customer.neighborhood.trim(),
           shortAddress: customer.shortAddress.trim(),
@@ -290,23 +423,24 @@ export default function CreateOrder() {
 
         total,
 
-        shippingCompany: selectedShippingMethod
-          ? {
-              id: selectedShippingMethod.id,
-              name: selectedShippingMethod.name,
-              extraFee: shippingExtraFee,
-              totalFee: shippingCost,
-              price: selectedShippingMethod.price ?? 0,
-              logo:
-                selectedShippingMethod.logo ||
-                selectedShippingMethod.image ||
-                "",
-            }
-          : null,
+        shippingCompany:
+          !isInternational && selectedShippingMethod
+            ? {
+                id: selectedShippingMethod.id,
+                name: selectedShippingMethod.name,
+                extraFee: shippingExtraFee,
+                totalFee: shippingCost,
+                price: selectedShippingMethod.price ?? 0,
+                logo:
+                  selectedShippingMethod.logo ||
+                  selectedShippingMethod.image ||
+                  "",
+              }
+            : null,
 
-        hasFreeShippingProduct,
+        hasFreeShippingProduct: !isInternational && hasFreeShippingProduct,
 
-        paymentMethod: "cod",
+        paymentMethod,
 
         notes: notes.trim(),
       });
@@ -375,7 +509,11 @@ export default function CreateOrder() {
                   setSuccessOrder(null);
                   setCartItems([]);
                   setCustomer(EMPTY_CUSTOMER);
+                  setCustomerSearch("");
+                  setSelectedCustomerId("");
+                  setCustomerSaved(false);
                   setSelectedShippingId("");
+                  setPaymentMethod("cod");
                   setNotes("");
                   setSearch("");
                 }}
@@ -593,6 +731,7 @@ export default function CreateOrder() {
                                   </span>
                                 </div>
                               </div>
+
                               {item.freeShipping && (
                                 <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-black text-emerald-600">
                                   <FaTruck />
@@ -659,9 +798,122 @@ export default function CreateOrder() {
                   <div>
                     <h2 className="font-black text-[#3E2429]">بيانات العميل</h2>
                     <p className="text-xs font-bold text-[#806D70]">
-                      بيانات التواصل والتوصيل
+                      ابحث عن عميل سابق أو أدخل بيانات عميل جديد
                     </p>
                   </div>
+                </div>
+
+                {selectedCustomerId && (
+                  <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                    <div className="flex items-center gap-2 text-xs font-black text-emerald-700">
+                      <FaCheckCircle />
+                      تم اختيار بيانات العميل
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomer(EMPTY_CUSTOMER);
+                        setCustomerSearch("");
+                        setSelectedCustomerId("");
+                        setCustomerSaved(false);
+                      }}
+                      className="text-xs font-black text-[#641F2B] underline"
+                    >
+                      إلغاء الاختيار
+                    </button>
+                  </div>
+                )}
+
+                <div className="relative mb-5">
+                  <label className="mb-2 block text-xs font-black text-[#3E2429]">
+                    البحث عن عميل سابق
+                  </label>
+
+                  <div className="relative">
+                    <FaSearch className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-[#A99699]" />
+
+                    <input
+                      type="text"
+                      value={customerSearch}
+                      onChange={(event) => {
+                        const value = event.target.value;
+
+                        setCustomerSearch(value);
+                        setShowCustomerSuggestions(Boolean(value.trim()));
+
+                        setSelectedCustomerId("");
+                        setCustomerSaved(false);
+
+                        if (/^[\d+\s()-]+$/.test(value)) {
+                          updateCustomer("phone", value);
+                        } else {
+                          updateCustomer("name", value);
+                        }
+                      }}
+                      onFocus={() => {
+                        if (customerSearch.trim()) {
+                          setShowCustomerSuggestions(true);
+                        }
+                      }}
+                      placeholder="اكتب اسم العميل أو رقم جواله..."
+                      className="w-full rounded-2xl border border-[#E8D9D6] bg-[#FBF8F5] py-3.5 pl-4 pr-11 text-sm font-bold text-[#3E2429] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
+                    />
+                  </div>
+
+                  {showCustomerSuggestions && customerSearch.trim() && (
+                    <div className="absolute right-0 top-full z-30 mt-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-[#E8D9D6] bg-white p-2 shadow-xl">
+                      {customersLoading ? (
+                        <p className="px-3 py-4 text-center text-xs font-bold text-[#806D70]">
+                          جاري تحميل العملاء...
+                        </p>
+                      ) : customerSuggestions.length > 0 ? (
+                        customerSuggestions.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => selectCustomer(item)}
+                            className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-right transition hover:bg-[#FBF6F1]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-black text-[#3E2429]">
+                                {item.name || "عميل"}
+                              </p>
+
+                              <p
+                                dir="ltr"
+                                className="mt-1 text-right text-xs font-bold text-[#806D70]"
+                              >
+                                {item.phoneCountryCode || "+966"}{" "}
+                                {item.phone || ""}
+                              </p>
+
+                              <p className="mt-1 text-[10px] font-bold text-[#A99699]">
+                                {item.city || "لا توجد مدينة مسجلة"}
+                              </p>
+                            </div>
+
+                            <span className="shrink-0 rounded-lg bg-[#F7E9EC] px-3 py-2 text-[10px] font-black text-[#641F2B]">
+                              اختيار
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <p className="px-3 py-4 text-center text-xs font-bold text-[#806D70]">
+                          لم يتم العثور على عميل مطابق. يمكنك إدخال بياناته
+                          وإضافته كعميل جديد.
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomerSuggestions(false)}
+                        className="mt-1 w-full rounded-xl py-2 text-xs font-black text-[#806D70] hover:bg-[#FBF8F5]"
+                      >
+                        إغلاق
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -673,15 +925,70 @@ export default function CreateOrder() {
                     placeholder="مثال: محمد أحمد"
                   />
 
-                  <Field
-                    label="رقم الجوال"
-                    required
-                    type="tel"
-                    value={customer.phone}
-                    onChange={(value) => updateCustomer("phone", value)}
-                    placeholder="05xxxxxxxx"
-                    dir="ltr"
-                  />
+                  <div>
+                    <label className="mb-2 block text-xs font-black text-[#3E2429]">
+                      رقم الجوال <span className="mr-1 text-red-500">*</span>
+                    </label>
+
+                    <div className="flex gap-2">
+                      <select
+                        value={customer.phoneCountryCode}
+                        onChange={(event) =>
+                          updateCustomer("phoneCountryCode", event.target.value)
+                        }
+                        dir="ltr"
+                        className="w-[110px] shrink-0 rounded-2xl border border-[#E8D9D6] bg-[#FBF8F5] px-2 py-3 text-sm font-black text-[#641F2B] outline-none focus:border-[#A83F55]"
+                      >
+                        {PHONE_CODES.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {item.code} ({item.country})
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="tel"
+                        value={customer.phone}
+                        onChange={(event) =>
+                          updateCustomer("phone", event.target.value)
+                        }
+                        placeholder="05xxxxxxxx"
+                        dir="ltr"
+                        className="min-w-0 flex-1 rounded-2xl border border-[#E8D9D6] bg-[#FBF8F5] px-3 py-3 text-sm font-bold text-[#3E2429] outline-none focus:border-[#A83F55]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-xs font-black text-[#3E2429]">
+                      دولة التوصيل
+                    </label>
+
+                    <select
+                      value={customer.countryCode}
+                      onChange={(event) => {
+                        const selected = DELIVERY_COUNTRIES.find(
+                          (item) => item.code === event.target.value,
+                        );
+
+                        if (!selected) return;
+
+                        updateCustomer("countryCode", selected.code);
+                        updateCustomer("country", selected.name);
+
+                        if (selected.code !== "SA") {
+                          setSelectedShippingId("");
+                        }
+                      }}
+                      className="w-full rounded-2xl border border-[#E8D9D6] bg-[#FBF8F5] px-4 py-3 text-sm font-bold text-[#3E2429] outline-none focus:border-[#A83F55]"
+                    >
+                      {DELIVERY_COUNTRIES.map((country) => (
+                        <option key={country.code} value={country.code}>
+                          {country.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <Field
                     label="المدينة"
@@ -736,6 +1043,33 @@ export default function CreateOrder() {
                     />
                   </div>
                 </div>
+
+                {!selectedCustomerId && (
+                  <div className="mt-5 border-t border-[#EEE4E1] pt-5">
+                    {customerSaved ? (
+                      <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-black text-emerald-700">
+                        <FaCheckCircle />
+                        تم حفظ بيانات العميل
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleSaveCustomer}
+                        disabled={
+                          customerSaveLoading ||
+                          !customer.name.trim() ||
+                          !customer.phone.trim()
+                        }
+                        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#A83F55] bg-[#FFF8F9] px-5 py-3 text-sm font-black text-[#641F2B] transition hover:bg-[#F7E9EC] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <FaSave />
+                        {customerSaveLoading
+                          ? "جاري حفظ العميل..."
+                          : "إضافة عميل جديد"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </section>
 
               {/* Notes */}
@@ -775,21 +1109,78 @@ export default function CreateOrder() {
                     <h2 className="font-black text-[#3E2429]">ملخص الطلب</h2>
 
                     <p className="text-xs font-bold text-[#806D70]">
-                      الدفع عند الاستلام
+                      طريقة الدفع والشحن
                     </p>
+                  </div>
+                </div>
+
+                {/* Payment */}
+                <div className="mb-5 rounded-2xl bg-[#FBF8F5] p-4">
+                  <div className="mb-3 flex items-center gap-2">
+                    <FaMoneyBillWave className="text-[#641F2B]" />
+                    <p className="text-sm font-black text-[#3E2429]">
+                      طريقة الدفع
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#E8D9D6] bg-white p-3">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="cod"
+                        checked={paymentMethod === "cod"}
+                        onChange={() => setPaymentMethod("cod")}
+                        className="accent-[#641F2B]"
+                      />
+
+                      <span className="text-xs font-black text-[#3E2429]">
+                        الدفع عند الاستلام
+                      </span>
+                    </label>
+
+                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#E8D9D6] bg-white p-3">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="paid"
+                        checked={paymentMethod === "paid"}
+                        onChange={() => setPaymentMethod("paid")}
+                        className="accent-[#641F2B]"
+                      />
+
+                      <span className="text-xs font-black text-[#3E2429]">
+                        مدفوع مسبقاً
+                      </span>
+                    </label>
                   </div>
                 </div>
 
                 {/* Shipping */}
                 <div className="mb-5 rounded-2xl bg-[#FBF8F5] p-4">
                   <div className="mb-3 flex items-center gap-2">
-                    <FaTruck className="text-[#641F2B]" />
+                    {isInternational ? (
+                      <FaGlobe className="text-[#641F2B]" />
+                    ) : (
+                      <FaTruck className="text-[#641F2B]" />
+                    )}
+
                     <p className="text-sm font-black text-[#3E2429]">
-                      شركة الشحن
+                      {isInternational ? "الشحن الدولي" : "شركة الشحن"}
                     </p>
                   </div>
 
-                  {shippingMethods.length === 0 ? (
+                  {isInternational ? (
+                    <div className="rounded-xl border border-[#E8D9D6] bg-white p-3">
+                      <p className="text-xs font-black text-[#3E2429]">
+                        شحن دولي ثابت
+                      </p>
+
+                      <p className="mt-1 text-xs font-bold text-[#806D70]">
+                        يتم احتساب 30 ريالاً للشحن الدولي دون رسوم إضافية.
+                      </p>
+                    </div>
+                  ) : shippingMethods.length === 0 ? (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs font-bold text-amber-700">
                       لا توجد شركات شحن مفعلة. سيتم استخدام رسوم الشحن الأساسية
                       فقط.
@@ -848,7 +1239,7 @@ export default function CreateOrder() {
                 </div>
 
                 {/* Free shipping */}
-                {qualifiesForFreeShipping && (
+                {!isInternational && qualifiesForFreeShipping && (
                   <div className="mb-5 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-700">
                     <FaCheckCircle className="mt-0.5 shrink-0" />
 
@@ -872,20 +1263,22 @@ export default function CreateOrder() {
                   />
 
                   <SummaryRow
-                    label="الشحن الأساسي"
+                    label="الشحن"
                     value={
-                      qualifiesForFreeShipping
-                        ? "مجاني"
-                        : formatPrice(baseShippingFee)
+                      isInternational
+                        ? formatPrice(INTERNATIONAL_SHIPPING_FEE)
+                        : qualifiesForFreeShipping
+                          ? "مجاني"
+                          : formatPrice(baseShippingFee)
                     }
                     valueClassName={
-                      qualifiesForFreeShipping
+                      !isInternational && qualifiesForFreeShipping
                         ? "text-emerald-600"
                         : "text-[#3E2429]"
                     }
                   />
 
-                  {shippingExtraFee > 0 && (
+                  {!isInternational && shippingExtraFee > 0 && (
                     <SummaryRow
                       label="رسوم شركة الشحن"
                       value={formatPrice(shippingExtraFee)}
@@ -922,7 +1315,9 @@ export default function CreateOrder() {
 
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F7E9EC] px-3 py-1.5 text-[11px] font-black text-[#641F2B]">
                       <FaMoneyBillWave />
-                      الدفع عند الاستلام
+                      {paymentMethod === "paid"
+                        ? "مدفوع مسبقاً"
+                        : "الدفع عند الاستلام"}
                     </span>
                   </div>
                 </div>
@@ -999,7 +1394,7 @@ function SummaryRow({
       <span
         className={
           large
-            ? `text-xl font-black text-[#641F2B]`
+            ? "text-xl font-black text-[#641F2B]"
             : `text-sm font-black ${valueClassName}`
         }
       >

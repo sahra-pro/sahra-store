@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { SettingsContext } from "../context/settings-context-instance";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   FaArrowRight,
@@ -28,6 +29,25 @@ import WhatsAppButton from "../components/admin/WhatsAppButton";
 
 import { useOrders } from "../hooks/useOrders";
 import { ORDER_STATUSES } from "../context/order-statuses";
+import { useStore } from "../hooks/useStore";
+
+const DELIVERY_COUNTRIES = [
+  { code: "SA", name: "السعودية" },
+  { code: "YE", name: "اليمن" },
+  { code: "AE", name: "الإمارات" },
+  { code: "KW", name: "الكويت" },
+  { code: "QA", name: "قطر" },
+  { code: "BH", name: "البحرين" },
+  { code: "OM", name: "عُمان" },
+  { code: "EG", name: "مصر" },
+  { code: "JO", name: "الأردن" },
+  { code: "IQ", name: "العراق" },
+  { code: "LB", name: "لبنان" },
+  { code: "SY", name: "سوريا" },
+  { code: "TR", name: "تركيا" },
+  { code: "US", name: "الولايات المتحدة" },
+  { code: "GB", name: "المملكة المتحدة" },
+];
 
 const STATUS_STYLES = {
   pending: {
@@ -64,7 +84,29 @@ export default function OrderDetails() {
 
   const { getOrderById, updateOrderStatus, updateOrder, deleteOrder } =
     useOrders();
+  const { products = [] } = useStore();
+  const settingsContext = useContext(SettingsContext);
+  const settings = settingsContext?.settings || {};
 
+  const shippingMethods = Array.isArray(settings.shipping?.methods)
+    ? settings.shipping.methods.filter(
+        (method) => method && method.active !== false,
+      )
+    : [];
+
+  const [editingShippingCompany, setEditingShippingCompany] = useState(false);
+  const [shippingCompanySaving, setShippingCompanySaving] = useState(false);
+  const [selectedShippingMethodId, setSelectedShippingMethodId] = useState("");
+
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [newProductQuantity, setNewProductQuantity] = useState(1);
+  const [addingProduct, setAddingProduct] = useState(false);
+
+  const [removingProductIndex, setRemovingProductIndex] = useState(null);
+  // البحث وعرض المنتجات
+  const [productSearch, setProductSearch] = useState("");
+  const [showAllProducts, setShowAllProducts] = useState(false);
+  const [showProductModal, setShowProductModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [statusNotification, setStatusNotification] = useState(null);
@@ -73,7 +115,10 @@ export default function OrderDetails() {
   const [customerSaving, setCustomerSaving] = useState(false);
   const [customerForm, setCustomerForm] = useState({
     name: "",
+    phoneCountryCode: "+966",
     phone: "",
+    country: "السعودية",
+    countryCode: "SA",
     city: "",
     neighborhood: "",
     shortAddress: "",
@@ -88,6 +133,7 @@ export default function OrderDetails() {
     items: [],
     shipping: "",
     total: "",
+    paymentMethod: "cod",
   });
   const order = getOrderById(id);
 
@@ -160,7 +206,19 @@ export default function OrderDetails() {
       </AdminLayout>
     );
   }
+  // تصفية المنتجات حسب البحث
+  const filteredProducts = (products || []).filter((product) => {
+    const productName = product.name || product.title || "";
 
+    return productName
+      .toLowerCase()
+      .includes(productSearch.trim().toLowerCase());
+  });
+
+  // عرض 8 منتجات فقط افتراضياً
+  const displayedProducts = showAllProducts
+    ? filteredProducts
+    : filteredProducts.slice(0, 8);
   const totalItems =
     order.items?.reduce((sum, item) => sum + Number(item.quantity || 0), 0) ||
     0;
@@ -175,6 +233,9 @@ export default function OrderDetails() {
   const customer = order.customer || {};
 
   const city = customer.city || order.city || "";
+  const country = customer.country || order.country || "السعودية";
+  const countryCode = customer.countryCode || order.countryCode || "SA";
+  const phoneCountryCode = customer.phoneCountryCode || "+966";
   const neighborhood = customer.neighborhood || order.neighborhood || "";
 
   const shortAddress =
@@ -229,7 +290,10 @@ export default function OrderDetails() {
   const startCustomerEditing = () => {
     setCustomerForm({
       name: customer.name || "",
+      phoneCountryCode,
       phone: customer.phone || "",
+      country,
+      countryCode,
       city,
       neighborhood,
       shortAddress,
@@ -248,7 +312,10 @@ export default function OrderDetails() {
     setEditingCustomer(false);
     setCustomerForm({
       name: "",
+      phoneCountryCode: "+966",
       phone: "",
+      country: "السعودية",
+      countryCode: "SA",
       city: "",
       neighborhood: "",
       shortAddress: "",
@@ -275,7 +342,10 @@ export default function OrderDetails() {
       const updatedCustomer = {
         ...customer,
         name: customerForm.name.trim(),
+        phoneCountryCode: customerForm.phoneCountryCode.trim() || "+966",
         phone: customerForm.phone.trim(),
+        country: customerForm.country.trim(),
+        countryCode: customerForm.countryCode,
         city: customerForm.city.trim(),
         neighborhood: customerForm.neighborhood.trim(),
         shortAddress: customerForm.shortAddress.trim(),
@@ -308,7 +378,6 @@ export default function OrderDetails() {
       });
     } catch (error) {
       console.error("Customer update error:", error);
-
       setStatusNotification({
         type: "error",
         message:
@@ -316,6 +385,81 @@ export default function OrderDetails() {
       });
     } finally {
       setCustomerSaving(false);
+    }
+  };
+  const startShippingCompanyEditing = () => {
+    const currentMethod =
+      order.shippingMethod ||
+      order.shippingCompany ||
+      order.shipping?.method ||
+      order.shipping?.company ||
+      null;
+
+    const currentId =
+      typeof currentMethod === "object"
+        ? currentMethod?.id
+        : shippingMethods.find(
+            (method) =>
+              method.name === currentMethod ||
+              method.name === shippingMethodName,
+          )?.id;
+
+    setSelectedShippingMethodId(
+      currentId !== undefined && currentId !== null ? String(currentId) : "",
+    );
+
+    setEditingShippingCompany(true);
+    setStatusNotification(null);
+  };
+
+  const cancelShippingCompanyEditing = () => {
+    setEditingShippingCompany(false);
+    setSelectedShippingMethodId("");
+  };
+
+  const handleShippingCompanySave = async () => {
+    if (shippingCompanySaving) return;
+
+    const selectedMethod = shippingMethods.find(
+      (method) => String(method.id) === selectedShippingMethodId,
+    );
+
+    if (!selectedMethod) {
+      setStatusNotification({
+        type: "error",
+        message: "يرجى اختيار شركة شحن صحيحة من الشركات المسجلة.",
+      });
+      return;
+    }
+
+    setShippingCompanySaving(true);
+    setStatusNotification(null);
+
+    try {
+      await updateOrder(order.id, {
+        shippingMethod: {
+          id: selectedMethod.id,
+          name: selectedMethod.name,
+        },
+        shippingMethodName: selectedMethod.name,
+        shippingCompanyName: selectedMethod.name,
+      });
+
+      setEditingShippingCompany(false);
+      setStatusNotification({
+        type: "success",
+        message: "تم تحديث شركة الشحن بنجاح دون تغيير رسوم الشحن.",
+      });
+    } catch (error) {
+      console.error("Shipping company update error:", error);
+
+      setStatusNotification({
+        type: "error",
+        message:
+          error?.message || "تعذر تحديث شركة الشحن. يرجى المحاولة مرة أخرى.",
+      });
+    } finally {
+      setShippingCompanySaving(false);
     }
   };
   const startOrderValuesEditing = () => {
@@ -328,6 +472,7 @@ export default function OrderDetails() {
         order.shippingCost ?? order.shippingFee ?? order.shipping ?? 0,
       ),
       total: Number(order.total || 0),
+      paymentMethod: order.paymentMethod === "paid" ? "paid" : "cod",
     });
 
     setEditingOrderValues(true);
@@ -394,16 +539,14 @@ export default function OrderDetails() {
         Number(orderValuesForm.shipping) || 0,
       );
 
-      const updatedTotal =
-        orderValuesForm.total === ""
-          ? updatedSubtotal + updatedShipping
-          : Math.max(0, Number(orderValuesForm.total) || 0);
+      const updatedTotal = updatedSubtotal + updatedShipping;
 
       await updateOrder(order.id, {
         items: updatedItems,
         subtotal: updatedSubtotal,
         shipping: updatedShipping,
         total: updatedTotal,
+        paymentMethod: orderValuesForm.paymentMethod,
       });
 
       setEditingOrderValues(false);
@@ -422,6 +565,138 @@ export default function OrderDetails() {
       });
     } finally {
       setOrderValuesSaving(false);
+    }
+  };
+  const handleAddProduct = async () => {
+    if (order.status === "completed" || addingProduct) return;
+
+    const product = products.find(
+      (item) => String(item.id) === String(selectedProductId),
+    );
+    const quantity = Math.max(1, Number(newProductQuantity) || 1);
+
+    if (!product) {
+      setStatusNotification({
+        type: "error",
+        message: "يرجى اختيار منتج صالح من منتجات المتجر.",
+      });
+      return;
+    }
+
+    setAddingProduct(true);
+    setStatusNotification(null);
+
+    try {
+      const currentItems = Array.isArray(order.items) ? order.items : [];
+      const existingItemIndex = currentItems.findIndex(
+        (item) => String(item.id) === String(product.id),
+      );
+      const updatedItems = [...currentItems];
+
+      if (existingItemIndex >= 0) {
+        updatedItems[existingItemIndex] = {
+          ...updatedItems[existingItemIndex],
+          quantity:
+            Number(updatedItems[existingItemIndex].quantity || 0) + quantity,
+        };
+      } else {
+        updatedItems.push({
+          id: product.id,
+          name: product.name || product.title || "منتج",
+          image:
+            product.image || product.mainImage || product.images?.[0] || "",
+          price: Number(product.price || 0),
+          quantity,
+        });
+      }
+
+      const updatedSubtotal = updatedItems.reduce(
+        (sum, item) =>
+          sum + Number(item.price || 0) * Number(item.quantity || 0),
+        0,
+      );
+      const preservedShipping = Number(
+        order.shippingCost ?? order.shippingFee ?? order.shipping ?? 0,
+      );
+
+      await updateOrder(order.id, {
+        items: updatedItems,
+        subtotal: updatedSubtotal,
+        shipping: preservedShipping,
+        total: updatedSubtotal + preservedShipping,
+      });
+
+      setSelectedProductId("");
+      setNewProductQuantity(1);
+      setStatusNotification({
+        type: "success",
+        message:
+          "تمت إضافة المنتج إلى الطلب دون خصم المخزون، مع الحفاظ على رسوم الشحن.",
+      });
+    } catch (error) {
+      console.error("Add product to order error:", error);
+      setStatusNotification({
+        type: "error",
+        message: error?.message || "تعذرت إضافة المنتج إلى الطلب.",
+      });
+    } finally {
+      setAddingProduct(false);
+    }
+  };
+
+  const handleRemoveProduct = async (itemIndex) => {
+    if (order.status === "completed") {
+      setStatusNotification({
+        type: "error",
+        message: "لا يمكن حذف المنتجات من طلب مكتمل حتى لا يتأثر المخزون.",
+      });
+      return;
+    }
+
+    if (removingProductIndex !== null || editingOrderValues) return;
+
+    const currentItems = Array.isArray(order.items) ? order.items : [];
+
+    if (!currentItems[itemIndex]) return;
+
+    setRemovingProductIndex(itemIndex);
+    setStatusNotification(null);
+
+    try {
+      const updatedItems = currentItems.filter(
+        (_, index) => index !== itemIndex,
+      );
+
+      const updatedSubtotal = updatedItems.reduce(
+        (sum, item) =>
+          sum + Number(item.price || 0) * Number(item.quantity || 0),
+        0,
+      );
+
+      const preservedShipping = Number(
+        order.shippingCost ?? order.shippingFee ?? order.shipping ?? 0,
+      );
+
+      await updateOrder(order.id, {
+        items: updatedItems,
+        subtotal: updatedSubtotal,
+        shipping: preservedShipping,
+        total: updatedSubtotal + preservedShipping,
+      });
+
+      setStatusNotification({
+        type: "success",
+        message: "تم حذف المنتج من الطلب وتحديث الإجمالي بنجاح.",
+      });
+    } catch (error) {
+      console.error("Remove product from order error:", error);
+
+      setStatusNotification({
+        type: "error",
+        message: error?.message || "تعذر حذف المنتج من الطلب.",
+      });
+    } finally {
+      setRemovingProductIndex(null);
     }
   };
   const handleDelete = async () => {
@@ -579,7 +854,6 @@ export default function OrderDetails() {
                 <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F2E4E1] text-[#641F2B]">
                   <FaBox />
                 </div>
-
                 <div>
                   <p className="text-xs font-semibold text-[#806D70]">
                     عدد المنتجات
@@ -770,6 +1044,71 @@ export default function OrderDetails() {
                 </div>
               </div>
 
+              {/* Phone Country Code */}
+              <div className="rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4">
+                <p className="text-xs font-semibold text-[#806D70]">
+                  مفتاح الدولة للاتصال
+                </p>
+                {editingCustomer ? (
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={customerForm.phoneCountryCode}
+                    onChange={(e) =>
+                      handleCustomerFieldChange(
+                        "phoneCountryCode",
+                        e.target.value,
+                      )
+                    }
+                    className="mt-2 w-full rounded-xl border border-[#DCC9C5] bg-white px-3 py-2.5 text-left text-sm font-bold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
+                    placeholder="+966"
+                  />
+                ) : (
+                  <p
+                    dir="ltr"
+                    className="mt-1 text-left font-bold text-[#4A1821]"
+                  >
+                    {phoneCountryCode}
+                  </p>
+                )}
+                <p className="mt-1 text-[11px] text-[#806D70]">
+                  مفتاح الاتصال مستقل عن دولة التوصيل.
+                </p>
+              </div>
+
+              {/* Delivery Country */}
+              <div className="rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4">
+                <p className="text-xs font-semibold text-[#806D70]">
+                  دولة التوصيل
+                </p>
+                {editingCustomer ? (
+                  <select
+                    value={customerForm.countryCode}
+                    onChange={(e) => {
+                      const selectedCountry = DELIVERY_COUNTRIES.find(
+                        (item) => item.code === e.target.value,
+                      );
+                      setCustomerForm((prev) => ({
+                        ...prev,
+                        countryCode: e.target.value,
+                        country: selectedCountry?.name || "",
+                      }));
+                    }}
+                    className="mt-2 w-full rounded-xl border border-[#DCC9C5] bg-white px-3 py-2.5 text-sm font-bold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
+                  >
+                    {DELIVERY_COUNTRIES.map((item) => (
+                      <option key={item.code} value={item.code}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <p className="mt-1 font-bold text-[#4A1821]">
+                    {country || "-"}
+                  </p>
+                )}
+              </div>
+
               {/* City */}
               <div className="rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4">
                 <div className="flex items-start gap-3">
@@ -870,7 +1209,6 @@ export default function OrderDetails() {
                     <p className="text-xs font-semibold text-[#806D70]">
                       ملاحظات التوصيل
                     </p>
-
                     {editingCustomer ? (
                       <textarea
                         value={customerForm.deliveryNotes}
@@ -997,31 +1335,89 @@ export default function OrderDetails() {
                 </div>
               </div>
 
-              {/* Shipping Company */}
-              <div className="rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4">
-                <div className="flex items-start gap-3">
-                  <FaTruck className="mt-1 text-[#A83F55]" />
+             {/* Shipping Company */}
+<div className="rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4">
+  <div className="flex items-start gap-3">
+    <FaTruck className="mt-1 text-[#A83F55]" />
 
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-[#806D70]">
-                      شركة الشحن
-                    </p>
+    <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-[#806D70]">
+          شركة الشحن
+        </p>
 
-                    <p className="mt-1 break-words font-bold text-[#4A1821]">
-                      {shippingMethodName || "لم يتم تحديد شركة شحن"}
-                    </p>
+        {!editingShippingCompany ? (
+          <button
+            type="button"
+            onClick={startShippingCompanyEditing}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#F2E4E1] px-3 py-1.5 text-xs font-black text-[#641F2B] transition hover:bg-[#E8D9D6]"
+          >
+            <FaEdit />
+            تعديل الشركة
+          </button>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={cancelShippingCompanyEditing}
+              disabled={shippingCompanySaving}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E8D9D6] bg-white px-2.5 py-1.5 text-xs font-bold text-[#806D70] disabled:opacity-50"
+            >
+              <FaTimes />
+              إلغاء
+            </button>
 
-                    <p className="mt-1 text-xs text-[#806D70]">
-                      رسوم الشحن:{" "}
-                      <span className="font-bold text-[#4A1821]">
-                        {shippingAmount > 0
-                          ? `${shippingAmount.toFixed(2)} ر.س`
-                          : "مجاني"}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              </div>
+            <button
+              type="button"
+              onClick={handleShippingCompanySave}
+              disabled={shippingCompanySaving || !selectedShippingMethodId}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#641F2B] px-2.5 py-1.5 text-xs font-black text-white transition hover:bg-[#4A1821] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <FaSave />
+              {shippingCompanySaving ? "جاري الحفظ..." : "حفظ"}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {editingShippingCompany ? (
+        <select
+          value={selectedShippingMethodId}
+          onChange={(e) => setSelectedShippingMethodId(e.target.value)}
+          disabled={shippingCompanySaving}
+          className="mt-3 w-full rounded-xl border border-[#DCC9C5] bg-white px-3 py-3 text-sm font-bold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
+        >
+          <option value="">اختر شركة الشحن</option>
+
+          {shippingMethods.map((method) => (
+            <option key={method.id} value={String(method.id)}>
+              {method.name}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <p className="mt-1 break-words font-bold text-[#4A1821]">
+          {shippingMethodName || "لم يتم تحديد شركة شحن"}
+        </p>
+      )}
+
+      <p className="mt-2 text-xs text-[#806D70]">
+        رسوم الشحن:{" "}
+        <span className="font-bold text-[#4A1821]">
+          {shippingAmount > 0
+            ? `${shippingAmount.toFixed(2)} ر.س`
+            : "مجاني"}
+        </span>
+      </p>
+
+      {editingShippingCompany && (
+        <p className="mt-2 text-[11px] leading-5 text-[#806D70]">
+          تغيير الشركة لن يؤثر على رسوم الشحن أو إجمالي الطلب.
+        </p>
+      )}
+    </div>
+  </div>
+</div>
             </div>
           </div>
 
@@ -1046,6 +1442,239 @@ export default function OrderDetails() {
                 {order.items?.length || 0} منتجات
               </span>
             </div>
+
+            {order.status !== "completed" && (
+              <div className="mb-5 overflow-hidden rounded-2xl border border-[#E8D9D6] bg-[#FBF6F1] p-4 sm:p-5">
+                {/* زر فتح نافذة إضافة منتج */}
+                <div className="mb-5">
+                  <button
+                    type="button"
+                    onClick={() => setShowProductModal(true)}
+                    disabled={addingProduct || order.status === "completed"}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-[#C9A6AA] bg-[#FBF6F1] px-4 py-4 text-sm font-black text-[#641F2B] transition hover:border-[#641F2B] hover:bg-[#F2E4E1] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FaShoppingBag />
+                    إضافة منتج إلى الطلب
+                    <span className="mr-auto text-xs font-semibold text-[#806D70]">
+                      اضغط لاختيار منتج
+                    </span>
+                  </button>
+                </div>
+
+                {/* نافذة اختيار المنتج */}
+                {showProductModal && (
+                  <div
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm sm:p-5"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) {
+                        setShowProductModal(false);
+                      }
+                    }}
+                  >
+                    <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
+                      {/* رأس النافذة */}
+                      <div className="flex items-center justify-between border-b border-[#E8D9D6] bg-[#FBF6F1] px-5 py-4">
+                        <div>
+                          <h3 className="font-black text-[#4A1821]">
+                            إضافة منتج إلى الطلب
+                          </h3>
+                          <p className="mt-1 text-xs text-[#806D70]">
+                            اختر المنتج وحدد الكمية المطلوبة
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowProductModal(false)}
+                          className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#641F2B] transition hover:bg-[#F2E4E1]"
+                          aria-label="إغلاق"
+                        >
+                          <FaTimes />
+                        </button>
+                      </div>
+
+                      {/* محتوى النافذة */}
+                      <div className="overflow-y-auto p-4 sm:p-5">
+                        {/* البحث */}
+                        <div className="relative mb-4">
+                          <input
+                            type="text"
+                            value={productSearch}
+                            onChange={(e) => {
+                              setProductSearch(e.target.value);
+                              setShowAllProducts(false);
+                            }}
+                            placeholder="ابحث عن اسم المنتج..."
+                            disabled={addingProduct}
+                            className="w-full rounded-xl border border-[#DCC9C5] bg-[#FBF6F1] py-3 pr-11 pl-4 text-sm font-semibold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
+                          />
+
+                          <FaShoppingBag className="absolute right-4 top-1/2 -translate-y-1/2 text-[#A83F55]" />
+
+                          {productSearch && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProductSearch("");
+                                setShowAllProducts(false);
+                              }}
+                              className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[#A83F55]"
+                            >
+                              مسح
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="mb-3 flex items-center justify-between">
+                          <span className="text-xs font-bold text-[#806D70]">
+                            المنتجات المتاحة
+                          </span>
+                          <span className="rounded-full bg-[#F2E4E1] px-3 py-1 text-xs font-bold text-[#641F2B]">
+                            {filteredProducts.length} منتج
+                          </span>
+                        </div>
+
+                        {/* بطاقات المنتجات */}
+                        {displayedProducts.length > 0 ? (
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                            {displayedProducts.map((product) => {
+                              const isSelected =
+                                String(selectedProductId) ===
+                                String(product.id);
+
+                              const productImage =
+                                product.image ||
+                                product.mainImage ||
+                                product.images?.[0] ||
+                                "";
+
+                              return (
+                                <button
+                                  key={product.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedProductId(String(product.id))
+                                  }
+                                  disabled={addingProduct}
+                                  className={`group relative overflow-hidden rounded-2xl border-2 bg-white text-right transition hover:shadow-md disabled:opacity-60 ${
+                                    isSelected
+                                      ? "border-[#641F2B] shadow-md ring-2 ring-[#641F2B]/10"
+                                      : "border-[#E8D9D6] hover:border-[#A83F55]"
+                                  }`}
+                                >
+                                  <div className="relative aspect-square overflow-hidden bg-[#F2E4E1]">
+                                    {productImage ? (
+                                      <img
+                                        src={productImage}
+                                        alt={
+                                          product.name ||
+                                          product.title ||
+                                          "منتج"
+                                        }
+                                        loading="lazy"
+                                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full items-center justify-center text-3xl text-[#A83F55]">
+                                        <FaShoppingBag />
+                                      </div>
+                                    )}
+
+                                    {isSelected && (
+                                      <div className="absolute inset-0 flex items-center justify-center bg-[#641F2B]/25">
+                                        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#641F2B] text-white shadow-lg">
+                                          <FaCheckCircle />
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="p-3">
+                                    <p className="line-clamp-2 min-h-10 text-xs font-black leading-5 text-[#4A1821]">
+                                      {product.name || product.title || "منتج"}
+                                    </p>
+                                    <p className="mt-2 text-sm font-black text-[#641F2B]">
+                                      {Number(product.price || 0).toFixed(2)}{" "}
+                                      ر.س
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="rounded-2xl border border-dashed border-[#DCC9C5] bg-[#FBF6F1] p-8 text-center">
+                            <FaShoppingBag className="mx-auto text-3xl text-[#C6AEB0]" />
+                            <p className="mt-3 text-sm font-bold text-[#806D70]">
+                              لا توجد منتجات مطابقة للبحث
+                            </p>
+                          </div>
+                        )}
+
+                        {/* عرض المزيد */}
+                        {filteredProducts.length > 8 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllProducts((prev) => !prev)}
+                            className="mt-4 w-full rounded-xl border border-[#DCC9C5] bg-[#FBF6F1] py-3 text-xs font-black text-[#641F2B] transition hover:bg-[#F2E4E1]"
+                          >
+                            {showAllProducts
+                              ? "عرض 8 منتجات فقط"
+                              : `عرض جميع المنتجات (${filteredProducts.length})`}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* أسفل النافذة */}
+                      <div className="border-t border-[#E8D9D6] bg-[#FBF6F1] p-4 sm:p-5">
+                        <div className="flex flex-wrap items-end gap-3">
+                          <div className="min-w-0 flex-1">
+                            <label className="mb-2 block text-xs font-black text-[#4A1821]">
+                              الكمية
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={newProductQuantity}
+                              onChange={(e) =>
+                                setNewProductQuantity(
+                                  Math.max(1, Number(e.target.value) || 1),
+                                )
+                              }
+                              disabled={addingProduct}
+                              className="w-full rounded-xl border border-[#DCC9C5] bg-white px-3 py-3 text-sm font-black text-[#4A1821] outline-none focus:border-[#A83F55]"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await handleAddProduct();
+                              setShowProductModal(false);
+                              setProductSearch("");
+                              setShowAllProducts(false);
+                            }}
+                            disabled={!selectedProductId || addingProduct}
+                            className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#641F2B] px-4 py-3 text-xs font-black text-white transition hover:bg-[#4A1821] disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
+                          >
+                            <FaShoppingBag />
+                            {addingProduct
+                              ? "جاري الإضافة..."
+                              : "إضافة إلى الطلب"}
+                          </button>
+                        </div>
+
+                        <p className="mt-3 text-[11px] leading-5 text-[#806D70]">
+                          لا يُخصم المخزون عند إضافة المنتج، وتبقى رسوم الشحن
+                          كما هي.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-3">
               {order.items?.map((item, index) => (
@@ -1099,21 +1728,41 @@ export default function OrderDetails() {
                         </span>
                       </div>
 
-                      <div className="mt-3 flex items-center justify-between gap-3">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                         <span className="text-xs font-semibold text-[#806D70]">
                           إجمالي المنتج
                         </span>
 
-                        <span className="font-black text-[#641F2B]">
-                          {(
-                            Number(
-                              editingOrderValues
-                                ? orderValuesForm.items[index]?.price || 0
-                                : item.price || 0,
-                            ) * Number(item.quantity || 0)
-                          ).toFixed(2)}{" "}
-                          ر.س
-                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="font-black text-[#641F2B]">
+                            {(
+                              Number(
+                                editingOrderValues
+                                  ? orderValuesForm.items[index]?.price || 0
+                                  : item.price || 0,
+                              ) * Number(item.quantity || 0)
+                            ).toFixed(2)}{" "}
+                            ر.س
+                          </span>
+
+                          {order.status !== "completed" && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveProduct(index)}
+                              disabled={
+                                removingProductIndex !== null ||
+                                editingOrderValues
+                              }
+                              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-black text-rose-600 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <FaTrash />
+
+                              {removingProductIndex === index
+                                ? "جاري الحذف..."
+                                : "حذف المنتج"}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1165,7 +1814,6 @@ export default function OrderDetails() {
 
               <div>
                 <h2 className="font-black text-[#4A1821]">ملخص المبلغ</h2>
-
                 <p className="mt-0.5 text-xs text-[#806D70]">
                   تفاصيل القيمة النهائية للطلب
                 </p>
@@ -1210,10 +1858,25 @@ export default function OrderDetails() {
                     step="0.01"
                     value={orderValuesForm.shipping}
                     onChange={(e) =>
-                      setOrderValuesForm((prev) => ({
-                        ...prev,
-                        shipping: e.target.value,
-                      }))
+                      setOrderValuesForm((prev) => {
+                        const shipping = Math.max(
+                          0,
+                          Number(e.target.value) || 0,
+                        );
+                        const subtotal = prev.items.reduce(
+                          (sum, item) =>
+                            sum +
+                            Number(item.price || 0) *
+                              Number(item.quantity || 0),
+                          0,
+                        );
+
+                        return {
+                          ...prev,
+                          shipping: e.target.value,
+                          total: (subtotal + shipping).toFixed(2),
+                        };
+                      })
                     }
                     className="w-32 rounded-xl border border-[#DCC9C5] bg-white px-3 py-2 text-left text-sm font-black text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10"
                   />
@@ -1235,13 +1898,27 @@ export default function OrderDetails() {
               <div className="flex items-center justify-between gap-4">
                 <span className="text-sm text-[#806D70]">طريقة الدفع</span>
 
-                <span className="font-bold text-[#4A1821]">
-                  {order.paymentMethod === "cod" ||
-                  order.paymentMethod === "cash_on_delivery" ||
-                  !order.paymentMethod
-                    ? "الدفع عند الاستلام"
-                    : order.paymentMethod}
-                </span>
+                {editingOrderValues ? (
+                  <select
+                    value={orderValuesForm.paymentMethod}
+                    onChange={(e) =>
+                      setOrderValuesForm((prev) => ({
+                        ...prev,
+                        paymentMethod: e.target.value,
+                      }))
+                    }
+                    className="rounded-xl border border-[#DCC9C5] bg-white px-3 py-2 text-sm font-bold text-[#4A1821] outline-none focus:border-[#A83F55]"
+                  >
+                    <option value="paid">مدفوع</option>
+                    <option value="cod">الدفع عند الاستلام</option>
+                  </select>
+                ) : (
+                  <span className="font-bold text-[#4A1821]">
+                    {order.paymentMethod === "paid"
+                      ? "مدفوع"
+                      : "الدفع عند الاستلام"}
+                  </span>
+                )}
               </div>
 
               <div className="border-t border-[#E8D9D6] pt-5">
@@ -1255,13 +1932,17 @@ export default function OrderDetails() {
                       type="number"
                       min="0"
                       step="0.01"
-                      value={orderValuesForm.total}
-                      onChange={(e) =>
-                        setOrderValuesForm((prev) => ({
-                          ...prev,
-                          total: e.target.value,
-                        }))
-                      }
+                      value={(
+                        orderValuesForm.items.reduce(
+                          (sum, item) =>
+                            sum +
+                            Number(item.price || 0) *
+                              Number(item.quantity || 0),
+                          0,
+                        ) + Number(orderValuesForm.shipping || 0)
+                      ).toFixed(2)}
+                      readOnly
+                      aria-label="الإجمالي المحسوب تلقائياً"
                       className="w-40 rounded-xl border border-[#DCC9C5] bg-white px-3 py-2 text-left text-xl font-black text-[#641F2B] outline-none transition focus:border-[#A83F55] focus:ring-2 focus:ring-[#A83F55]/10 md:text-2xl"
                     />
                   ) : (
