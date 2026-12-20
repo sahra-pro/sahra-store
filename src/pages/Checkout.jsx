@@ -26,6 +26,60 @@ import { trackEvent } from "../lib/metaPixel";
 import { trackTikTok } from "../lib/tiktokPixel";
 
 const DEFAULT_MAP_CENTER = [24.7136, 46.6753];
+const CHECKOUT_CUSTOMER_STORAGE_KEY = "sahra_checkout_customer_v1";
+
+const readSavedCheckoutData = () => {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const saved = window.localStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
+    return saved ? JSON.parse(saved) : null;
+  } catch (error) {
+    console.warn("تعذر قراءة بيانات العميل المحفوظة:", error);
+    return null;
+  }
+};
+
+const PHONE_COUNTRIES = [
+  { code: "SA", label: "🇸🇦 السعودية", dialCode: "+966" },
+  { code: "YE", label: "🇾🇪 اليمن", dialCode: "+967" },
+  { code: "AE", label: "🇦🇪 الإمارات", dialCode: "+971" },
+  { code: "KW", label: "🇰🇼 الكويت", dialCode: "+965" },
+  { code: "QA", label: "🇶🇦 قطر", dialCode: "+974" },
+  { code: "BH", label: "🇧🇭 البحرين", dialCode: "+973" },
+  { code: "OM", label: "🇴🇲 عُمان", dialCode: "+968" },
+  { code: "EG", label: "🇪🇬 مصر", dialCode: "+20" },
+  { code: "JO", label: "🇯🇴 الأردن", dialCode: "+962" },
+  { code: "IQ", label: "🇮🇶 العراق", dialCode: "+964" },
+  { code: "LB", label: "🇱🇧 لبنان", dialCode: "+961" },
+  { code: "SY", label: "🇸🇾 سوريا", dialCode: "+963" },
+  { code: "PS", label: "🇵🇸 فلسطين", dialCode: "+970" },
+  { code: "MA", label: "🇲🇦 المغرب", dialCode: "+212" },
+  { code: "DZ", label: "🇩🇿 الجزائر", dialCode: "+213" },
+  { code: "TN", label: "🇹🇳 تونس", dialCode: "+216" },
+  { code: "LY", label: "🇱🇾 ليبيا", dialCode: "+218" },
+  { code: "SD", label: "🇸🇩 السودان", dialCode: "+249" },
+  { code: "TR", label: "🇹🇷 تركيا", dialCode: "+90" },
+  { code: "PK", label: "🇵🇰 باكستان", dialCode: "+92" },
+  { code: "IN", label: "🇮🇳 الهند", dialCode: "+91" },
+  { code: "BD", label: "🇧🇩 بنغلاديش", dialCode: "+880" },
+  { code: "PH", label: "🇵🇭 الفلبين", dialCode: "+63" },
+  { code: "ID", label: "🇮🇩 إندونيسيا", dialCode: "+62" },
+  { code: "MY", label: "🇲🇾 ماليزيا", dialCode: "+60" },
+  { code: "US", label: "🇺🇸 الولايات المتحدة", dialCode: "+1" },
+  { code: "CA", label: "🇨🇦 كندا", dialCode: "+1" },
+  { code: "GB", label: "🇬🇧 بريطانيا", dialCode: "+44" },
+  { code: "DE", label: "🇩🇪 ألمانيا", dialCode: "+49" },
+  { code: "FR", label: "🇫🇷 فرنسا", dialCode: "+33" },
+  { code: "IT", label: "🇮🇹 إيطاليا", dialCode: "+39" },
+  { code: "ES", label: "🇪🇸 إسبانيا", dialCode: "+34" },
+  { code: "AU", label: "🇦🇺 أستراليا", dialCode: "+61" },
+  { code: "CN", label: "🇨🇳 الصين", dialCode: "+86" },
+  { code: "RU", label: "🇷🇺 روسيا", dialCode: "+7" },
+  { code: "NG", label: "🇳🇬 نيجيريا", dialCode: "+234" },
+  { code: "ET", label: "🇪🇹 إثيوبيا", dialCode: "+251" },
+  { code: "SO", label: "🇸🇴 الصومال", dialCode: "+252" },
+];
 
 function Checkout() {
   const navigate = useNavigate();
@@ -37,19 +91,29 @@ function Checkout() {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
+  const [savedCheckoutData] = useState(readSavedCheckoutData);
 
-  const [customer, setCustomer] = useState({
-    name: "",
-    phone: "",
-    city: "",
-    neighborhood: "",
-    shortAddress: "",
-    notes: "",
-    latitude: null,
-    longitude: null,
-  });
+  const [customer, setCustomer] = useState(() => ({
+    name: savedCheckoutData?.customer?.name || "",
+    phone: savedCheckoutData?.customer?.phone || "",
+    city: savedCheckoutData?.customer?.city || "",
+    neighborhood: savedCheckoutData?.customer?.neighborhood || "",
+    shortAddress: savedCheckoutData?.customer?.shortAddress || "",
+    notes: savedCheckoutData?.customer?.notes || "",
+    latitude: savedCheckoutData?.customer?.latitude ?? null,
+    longitude: savedCheckoutData?.customer?.longitude ?? null,
+  }));
 
   const [selectedShippingId, setSelectedShippingId] = useState("");
+  const [phoneCountryCode, setPhoneCountryCode] = useState(
+    savedCheckoutData?.phoneCountryCode || "+966",
+  );
+  const [phoneCountryIso, setPhoneCountryIso] = useState(
+    savedCheckoutData?.phoneCountryIso || "SA",
+  );
+  const [deliveryCountryIso, setDeliveryCountryIso] = useState(
+    savedCheckoutData?.deliveryCountryIso || "SA",
+  );
 
   const [locationLoading, setLocationLoading] = useState(false);
   const [locationMessage, setLocationMessage] = useState("");
@@ -95,11 +159,17 @@ function Checkout() {
     (freeShippingThreshold > 0 &&
       Number(cartTotal || 0) >= freeShippingThreshold);
 
+  const isInternationalDelivery = deliveryCountryIso !== "SA";
+  const INTERNATIONAL_SHIPPING_FEE = 30;
+
   const baseShippingCost = isFreeShipping ? 0 : baseShippingFee;
 
-  const shippingCost = selectedShippingMethod
-    ? baseShippingCost + Number(selectedShippingMethod.extraFee || 0)
-    : baseShippingCost;
+  // الشحن خارج السعودية ثابت لجميع الشركات ولا يتأثر بالعروض أو الرسوم الإضافية.
+  const shippingCost = isInternationalDelivery
+    ? INTERNATIONAL_SHIPPING_FEE
+    : selectedShippingMethod
+      ? baseShippingCost + Number(selectedShippingMethod.extraFee || 0)
+      : baseShippingCost;
 
   const finalTotal = Number(cartTotal || 0) + Number(shippingCost || 0);
 
@@ -117,16 +187,16 @@ function Checkout() {
       currency: "SAR",
     });
     trackTikTok("InitiateCheckout", {
-  contents: cartItems.map((item) => ({
-    content_id: String(item.id),
-    content_name: item.name,
-    quantity: Number(item.quantity || 0),
-    price: Number(item.price || 0),
-  })),
-  content_type: "product",
-  value: Number(finalTotal),
-  currency: "SAR",
-});
+      contents: cartItems.map((item) => ({
+        content_id: String(item.id),
+        content_name: item.name,
+        quantity: Number(item.quantity || 0),
+        price: Number(item.price || 0),
+      })),
+      content_type: "product",
+      value: Number(finalTotal),
+      currency: "SAR",
+    });
   }, [cartItems, finalTotal, orderCompleted]);
 
   const updateMapMarker = useCallback((lat, lng) => {
@@ -380,9 +450,19 @@ function Checkout() {
       return;
     }
 
+    const savedLatitude = Number(savedCheckoutData?.customer?.latitude);
+    const savedLongitude = Number(savedCheckoutData?.customer?.longitude);
+    const hasSavedLocation =
+      savedCheckoutData?.customer?.latitude != null &&
+      savedCheckoutData?.customer?.longitude != null &&
+      Number.isFinite(savedLatitude) &&
+      Number.isFinite(savedLongitude);
+
     const map = L.map(mapContainerRef.current, {
-      center: DEFAULT_MAP_CENTER,
-      zoom: 5,
+      center: hasSavedLocation
+        ? [savedLatitude, savedLongitude]
+        : DEFAULT_MAP_CENTER,
+      zoom: hasSavedLocation ? 15 : 5,
       zoomControl: false,
       attributionControl: true,
     });
@@ -414,6 +494,10 @@ function Checkout() {
 
     mapRef.current = map;
 
+    if (hasSavedLocation) {
+      updateMapMarker(savedLatitude, savedLongitude);
+    }
+
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         map.invalidateSize();
@@ -426,7 +510,7 @@ function Checkout() {
       mapRef.current = null;
       markerRef.current = null;
     };
-  }, [activeSection, handleMapLocation]);
+  }, [activeSection, handleMapLocation, savedCheckoutData, updateMapMarker]);
 
   const handleUseMyLocation = () => {
     if (!navigator.geolocation) {
@@ -478,6 +562,10 @@ function Checkout() {
     if (name === "city" || name === "neighborhood") {
       setDeliveryConfirmed(false);
     }
+
+    if (name === "phone") {
+      setCustomerConfirmed(false);
+    }
   };
 
   const handleShippingChange = (methodId) => {
@@ -491,6 +579,41 @@ function Checkout() {
     }));
   };
 
+  const handleCountryChange = (countryIso) => {
+    const selectedCountry = PHONE_COUNTRIES.find(
+      (country) => country.code === countryIso,
+    );
+
+    if (!selectedCountry) return;
+
+    setPhoneCountryIso(selectedCountry.code);
+    setPhoneCountryCode(selectedCountry.dialCode);
+    setErrors((prev) => ({ ...prev, phone: "" }));
+  };
+
+  const handleDeliveryCountryChange = (countryIso) => {
+    const selectedCountry = PHONE_COUNTRIES.find(
+      (country) => country.code === countryIso,
+    );
+
+    if (!selectedCountry) return;
+
+    setDeliveryCountryIso(selectedCountry.code);
+    setDeliveryConfirmed(false);
+    setShippingConfirmed(false);
+    setPaymentConfirmed(false);
+  };
+
+  const getInternationalPhone = () => {
+    let cleanPhone = customer.phone.replace(/\D/g, "");
+
+    if (phoneCountryCode === "+966" && cleanPhone.startsWith("0")) {
+      cleanPhone = cleanPhone.slice(1);
+    }
+
+    return `${phoneCountryCode}${cleanPhone}`;
+  };
+
   const validateCustomer = () => {
     const newErrors = {};
 
@@ -501,10 +624,24 @@ function Checkout() {
     if (!customer.phone.trim()) {
       newErrors.phone = "يرجى إدخال رقم الجوال";
     } else {
-      const cleanPhone = customer.phone.replace(/\s/g, "");
+      let cleanPhone = customer.phone.replace(/\D/g, "");
 
-      if (!/^05\d{8}$/.test(cleanPhone)) {
-        newErrors.phone = "يرجى إدخال رقم جوال سعودي صحيح";
+      // في السعودية يُكتب الرقم المحلي بدون الصفر بعد اختيار +966.
+      if (phoneCountryCode === "+966" && cleanPhone.startsWith("0")) {
+        cleanPhone = cleanPhone.slice(1);
+      }
+
+      const countryDigits = phoneCountryCode.replace("+", "").length;
+      const isValidLength =
+        cleanPhone.length >= 6 && cleanPhone.length + countryDigits <= 15;
+      const isValidSaudiPhone =
+        phoneCountryCode !== "+966" || /^5\d{8}$/.test(cleanPhone);
+
+      if (!isValidLength || !isValidSaudiPhone) {
+        newErrors.phone =
+          phoneCountryCode === "+966"
+            ? "يرجى إدخال رقم سعودي صحيح مكوّن من 9 أرقام بعد المفتاح"
+            : "يرجى إدخال رقم جوال صحيح مع اختيار مفتاح الدولة المناسب";
       }
     }
 
@@ -650,7 +787,14 @@ function Checkout() {
       const order = await createOrder({
         customer: {
           ...customer,
-          phone: customer.phone.replace(/\s/g, ""),
+          phone: getInternationalPhone(),
+          phoneCountryCode,
+          country:
+            PHONE_COUNTRIES.find(
+              (country) => country.code === deliveryCountryIso,
+            )?.label || "🇸🇦 السعودية",
+          countryCode: deliveryCountryIso,
+          phoneCountryIso,
           address: customer.shortAddress,
         },
 
@@ -679,6 +823,31 @@ function Checkout() {
       });
 
       console.log("ORDER:", order);
+
+      // حفظ بيانات العميل والتوصيل محلياً بعد نجاح إنشاء الطلب فقط.
+      // تبقى بيانات الجوال ودولة التوصيل مستقلتين تماماً.
+      try {
+        window.localStorage.setItem(
+          CHECKOUT_CUSTOMER_STORAGE_KEY,
+          JSON.stringify({
+            customer: {
+              name: customer.name,
+              phone: customer.phone,
+              city: customer.city,
+              neighborhood: customer.neighborhood,
+              shortAddress: customer.shortAddress,
+              notes: customer.notes,
+              latitude: customer.latitude,
+              longitude: customer.longitude,
+            },
+            phoneCountryCode,
+            phoneCountryIso,
+            deliveryCountryIso,
+          }),
+        );
+      } catch (storageError) {
+        console.warn("تعذر حفظ بيانات العميل على هذا الجهاز:", storageError);
+      }
 
       /*
        * إنشاء الطلب هو العملية الأساسية.
@@ -728,15 +897,15 @@ function Checkout() {
       });
 
       trackTikTok("Purchase", {
-  contents: order.items.map((item) => ({
-    content_id: String(item.id),
-    content_name: item.name,
-    quantity: Number(item.quantity || 0),
-    price: Number(item.price || 0),
-  })),
-  value: Number(order.total),
-  currency: "SAR",
-});
+        contents: order.items.map((item) => ({
+          content_id: String(item.id),
+          content_name: item.name,
+          quantity: Number(item.quantity || 0),
+          price: Number(item.price || 0),
+        })),
+        value: Number(order.total),
+        currency: "SAR",
+      });
 
       setOrderCompleted(true);
 
@@ -915,7 +1084,7 @@ function Checkout() {
 
                     {customerConfirmed ? (
                       <p className="mt-1 truncate text-[11px] text-[#806D70]">
-                        {customer.name} — {customer.phone}
+                        {customer.name} — {getInternationalPhone()}
                       </p>
                     ) : (
                       <p className="mt-1 text-[11px] text-[#806D70]">
@@ -977,26 +1146,63 @@ function Checkout() {
                         رقم الجوال
                       </label>
 
-                      <div className="relative">
-                        <Phone className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A99A9D]" />
+                      <div className="grid grid-cols-[minmax(0,1fr)_132px] gap-2">
+                        <div className="relative min-w-0">
+                          <Phone className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A99A9D]" />
 
-                        <input
-                          id="phone"
-                          name="phone"
-                          type="tel"
-                          inputMode="numeric"
-                          value={customer.phone}
-                          onChange={handleChange}
-                          placeholder="05xxxxxxxx"
-                          autoComplete="tel"
-                          dir="ltr"
-                          className={`h-12 w-full rounded-xl border bg-[#FBF6F1] py-2 pr-10 pl-3 text-left text-sm text-[#4A1821] outline-none transition ${
-                            errors.phone
-                              ? "border-red-400"
-                              : "border-[#E8D9D6] focus:border-[#A83F55] focus:bg-white"
+                          <input
+                            id="phone"
+                            name="phone"
+                            type="tel"
+                            inputMode="numeric"
+                            value={customer.phone}
+                            onChange={(e) =>
+                              handleChange({
+                                target: {
+                                  name: "phone",
+                                  value: e.target.value.replace(/\D/g, ""),
+                                },
+                              })
+                            }
+                            placeholder={
+                              phoneCountryCode === "+966"
+                                ? "5xxxxxxxx"
+                                : "رقم الجوال"
+                            }
+                            autoComplete="tel-national"
+                            dir="ltr"
+                            className={`h-12 w-full rounded-xl border bg-[#FBF6F1] py-2 pr-10 pl-3 text-left text-sm text-[#4A1821] outline-none transition ${
+                              errors.phone
+                                ? "border-red-400"
+                                : "border-[#E8D9D6] focus:border-[#A83F55] focus:bg-white"
+                            }`}
+                          />
+                        </div>
+
+                        <select
+                          aria-label="مفتاح الدولة"
+                          value={phoneCountryIso}
+                          onChange={(e) => {
+                            handleCountryChange(e.target.value);
+                            setCustomerConfirmed(false);
+                          }}
+                          dir="rtl"
+                          className={`h-12 min-w-0 rounded-xl border bg-[#FBF6F1] px-2 text-xs font-semibold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:bg-white ${
+                            errors.phone ? "border-red-400" : "border-[#E8D9D6]"
                           }`}
-                        />
+                        >
+                          {PHONE_COUNTRIES.map((country) => (
+                            <option key={country.code} value={country.code}>
+                              {country.label} {country.dialCode}
+                            </option>
+                          ))}
+                        </select>
                       </div>
+
+                      <p className="mt-1.5 text-[10px] leading-5 text-[#806D70]">
+                        يرجى إضافة رقم جوال مرتبط بالواتساب لتأكيد الطلب
+                        والتواصل معك.
+                      </p>
 
                       {errors.phone && (
                         <p className="mt-1 text-[11px] text-red-500">
@@ -1079,6 +1285,32 @@ function Checkout() {
 
               {activeSection === "delivery" && customerConfirmed && (
                 <div className="border-t border-[#F0E6E3]">
+                  {/* DELIVERY COUNTRY */}
+                  <div className="border-b border-[#F0E6E3] p-4 sm:p-5">
+                    <label
+                      htmlFor="deliveryCountry"
+                      className="mb-1.5 block text-xs font-bold text-[#4A1821]"
+                    >
+                      الدولة
+                    </label>
+
+                    <select
+                      id="deliveryCountry"
+                      value={deliveryCountryIso}
+                      onChange={(e) =>
+                        handleDeliveryCountryChange(e.target.value)
+                      }
+                      dir="rtl"
+                      className="h-12 w-full rounded-xl border border-[#E8D9D6] bg-[#FBF6F1] px-3 text-sm font-semibold text-[#4A1821] outline-none transition focus:border-[#A83F55] focus:bg-white"
+                    >
+                      {PHONE_COUNTRIES.map((country) => (
+                        <option key={country.code} value={country.code}>
+                          {country.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* MAP SEARCH */}
                   <div className="relative border-b border-[#F0E6E3] p-4 sm:p-5">
                     <div className="relative">
@@ -1400,7 +1632,9 @@ function Checkout() {
 
                         const methodExtraFee = Number(method.extraFee || 0);
 
-                        const methodCost = baseShippingCost + methodExtraFee;
+                        const methodCost = isInternationalDelivery
+                          ? INTERNATIONAL_SHIPPING_FEE
+                          : baseShippingCost + methodExtraFee;
 
                         return (
                           <button
@@ -1474,11 +1708,12 @@ function Checkout() {
                       </p>
                     )}
 
-                    {hasFreeShippingProduct ? (
+                    {!isInternationalDelivery && hasFreeShippingProduct ? (
                       <div className="rounded-xl bg-[#F1F6E8] px-3.5 py-3 text-[10px] leading-5 text-[#5F7132]">
                         يوجد منتج في طلبك مؤهل للشحن المجاني.
                       </div>
                     ) : (
+                      !isInternationalDelivery &&
                       freeShippingThreshold > 0 &&
                       !isFreeShipping && (
                         <div className="rounded-xl bg-[#F7EEE9] px-3.5 py-3 text-[10px] leading-5 text-[#806D70]">
